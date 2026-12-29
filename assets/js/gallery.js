@@ -16,6 +16,74 @@ let currentLightboxPhotos = [];
 let currentLightboxIndex = 0;
 let dataLoaded = false;
 let loadError = null;
+let pendingAlbumSlug = null;
+
+function resolveAlbumKeyFromSlug(slug) {
+  if (!slug) return null;
+  const catKeys = new Set();
+  const subKeys = new Set();
+  Photos.forEach(p => {
+    const cat = p.category || 'General';
+    catKeys.add(cat);
+    if (p.subcategory && String(p.subcategory).trim() !== '') {
+      subKeys.add(`${cat}::${String(p.subcategory).trim()}`);
+    }
+  });
+
+  if (catKeys.has(slug) || subKeys.has(slug)) return slug;
+
+  const targetSlug = createSlug(slug);
+  for (const cat of catKeys) {
+    if (createSlug(cat) === targetSlug) return cat;
+  }
+  for (const key of subKeys) {
+    if (createSlug(key) === targetSlug) return key;
+  }
+
+  const cleanTarget = slug.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (cleanTarget) {
+    for (const key of subKeys) {
+      if (key.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanTarget) return key;
+    }
+    for (const cat of catKeys) {
+      if (cat.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanTarget) return cat;
+    }
+  }
+  return null;
+}
+
+function syncPendingAlbum() {
+  if (!pendingAlbumSlug || Photos.length === 0) return;
+  const resolved = resolveAlbumKeyFromSlug(pendingAlbumSlug);
+  if (resolved) {
+    activeAlbumKey = resolved;
+    pendingAlbumSlug = null;
+    history.replaceState({ albumKey: activeAlbumKey }, '', '?album=' + createSlug(activeAlbumKey));
+  } else if (dataLoaded) {
+    activeAlbumKey = pendingAlbumSlug;
+    pendingAlbumSlug = null;
+  }
+}
+
+function getEmptyStateHtml(emptyIcon, emptyTitle) {
+  if (!dataLoaded || (pendingAlbumSlug && Photos.length === 0)) {
+    return `<div style="grid-column: 1 / -1; text-align: center; padding: var(--sp-8); color: var(--color-text-tertiary);"><div class="loading-spinner" style="margin: 0 auto var(--sp-3) auto;"></div>Loading photos...</div>`;
+  }
+  if (loadError) {
+    return `
+      <div class="empty-state" style="grid-column: 1 / -1; width: 100%;">
+        <div class="empty-state-icon">📡</div>
+        <h3>Couldn't Load Photos</h3>
+        <p style="color: var(--color-text-secondary); margin: var(--sp-2) 0 var(--sp-4) 0;">Please check your internet connection and try again.</p>
+        <button id="btn-retry-photos" class="btn btn-primary btn-sm" style="border-radius: var(--radius-full);">🔄 Retry</button>
+      </div>`;
+  }
+  return `
+    <div class="empty-state" style="grid-column: 1 / -1; width: 100%;">
+      <div class="empty-state-icon">${emptyIcon}</div>
+      <h3>${emptyTitle}</h3>
+    </div>`;
+}
 
 // Lightweight IndexedDB cache for the photos metadata list (avoids localStorage's ~5 MB limit)
 const PhotoCacheDB = {
@@ -113,12 +181,19 @@ async function loadPhotosFromFirestore() {
     dataLoaded = true;
   }
 
+  syncPendingAlbum();
   renderYearFilter();
   renderCategoryChips();
   renderGallery();
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  const initialParams = new URLSearchParams(window.location.search);
+  const initialAlbumParam = initialParams.get('album');
+  if (initialAlbumParam) {
+    pendingAlbumSlug = initialAlbumParam;
+  }
+
   renderYearFilter();
   renderCategoryChips();
   setupSearchAndSort();
@@ -167,6 +242,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           return p;
         }));
         dataLoaded = true;
+        syncPendingAlbum();
         renderYearFilter();
         renderCategoryChips();
         renderGallery();
@@ -456,6 +532,20 @@ function renderGallery() {
     `;
   };
 
+  if (countContainer) {
+    if (!dataLoaded || (pendingAlbumSlug && Photos.length === 0)) {
+      countContainer.textContent = 'Loading gallery...';
+    }
+  }
+
+  if (pendingAlbumSlug && Photos.length === 0) {
+    const albumHeader = document.getElementById('album-header-section');
+    if (albumHeader) albumHeader.style.display = 'none';
+    grid.innerHTML = getEmptyStateHtml('📸', 'No Photos Found');
+    if (loadMoreBtn) loadMoreBtn.style.display = 'none';
+    return;
+  }
+
   // Handle View States
   if (activeAlbumKey === null) {
     // === LEVEL 1: CATEGORY ALBUMS ===
@@ -505,23 +595,7 @@ function renderGallery() {
     }
 
     if (albums.length === 0) {
-      if (!dataLoaded) {
-        grid.innerHTML = `<div style="grid-column: 1 / -1; text-align: center; padding: var(--sp-8); color: var(--color-text-tertiary);"><div class="loading-spinner" style="margin: 0 auto var(--sp-3) auto;"></div>Loading albums...</div>`;
-      } else if (loadError) {
-        grid.innerHTML = `
-          <div class="empty-state" style="grid-column: 1 / -1; width: 100%;">
-            <div class="empty-state-icon">📡</div>
-            <h3>Couldn't Load Photos</h3>
-            <p style="color: var(--color-text-secondary); margin: var(--sp-2) 0 var(--sp-4) 0;">Please check your internet connection and try again.</p>
-            <button id="btn-retry-photos" class="btn btn-primary btn-sm" style="border-radius: var(--radius-full);">🔄 Retry</button>
-          </div>`;
-      } else {
-        grid.innerHTML = `
-          <div class="empty-state" style="grid-column: 1 / -1; width: 100%;">
-            <div class="empty-state-icon">🗂️</div>
-            <h3>No Albums Found</h3>
-          </div>`;
-      }
+      grid.innerHTML = getEmptyStateHtml('🗂️', 'No Albums Found');
       if (loadMoreBtn) loadMoreBtn.style.display = 'none';
       return;
     }
@@ -621,11 +695,13 @@ function renderGallery() {
     currentLightboxPhotos = loosePhotos.filter(p => !(p.imageUrl && p.imageUrl.includes('embeddedfolderview')));
 
     if (countContainer) {
-      countContainer.textContent = combinedItems.length === 0 ? 'No items found' : `Showing ${paginatedItems.length} of ${combinedItems.length} items`;
+      countContainer.textContent = combinedItems.length === 0
+        ? (!dataLoaded ? 'Loading photos...' : (loadError ? 'Error loading photos' : 'No items found'))
+        : `Showing ${paginatedItems.length} of ${combinedItems.length} items`;
     }
 
     if (combinedItems.length === 0) {
-      grid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1; width: 100%;"><div class="empty-state-icon">📸</div><h3>No Photos Found</h3></div>`;
+      grid.innerHTML = getEmptyStateHtml('📸', 'No Photos Found');
       if (loadMoreBtn) loadMoreBtn.style.display = 'none';
       return;
     }
@@ -663,7 +739,7 @@ function renderGallery() {
     document.getElementById('album-header-section').style.display = 'block';
     
     const [cat, sub] = activeAlbumKey.split('::');
-    filtered = filtered.filter(p => (p.category || 'General') === cat && p.subcategory === sub);
+    filtered = filtered.filter(p => (p.category || 'General') === cat && (p.subcategory || '').trim() === sub);
     
     document.getElementById('album-title-display').textContent = `${cat} - ${sub}`;
     currentLightboxPhotos = filtered.filter(p => !(p.imageUrl && p.imageUrl.includes('embeddedfolderview')));
@@ -671,11 +747,13 @@ function renderGallery() {
     const paginationData = SearchEngine.loadMore(filtered, currentPage, itemsPerPage);
 
     if (countContainer) {
-      countContainer.textContent = paginationData.items.length === 0 ? 'No photos found' : `Showing ${paginationData.showing} of ${paginationData.totalItems} photos`;
+      countContainer.textContent = paginationData.items.length === 0
+        ? (!dataLoaded ? 'Loading photos...' : (loadError ? 'Error loading photos' : 'No photos found'))
+        : `Showing ${paginationData.showing} of ${paginationData.totalItems} photos`;
     }
 
     if (paginationData.items.length === 0) {
-      grid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1; width: 100%;"><div class="empty-state-icon">📸</div><h3>No Photos Found</h3></div>`;
+      grid.innerHTML = getEmptyStateHtml('📸', 'No Photos Found');
       if (loadMoreBtn) loadMoreBtn.style.display = 'none';
       return;
     }
@@ -693,6 +771,7 @@ function createSlug(str) {
 }
 
 window.openAlbum = function(albumKey) {
+  pendingAlbumSlug = null;
   activeAlbumKey = albumKey;
   currentPage = 1;
   const slug = createSlug(albumKey);
@@ -706,25 +785,17 @@ window.addEventListener('popstate', (e) => {
 
   let nextAlbumKey;
   if (e.state && e.state.albumKey !== undefined) {
-    nextAlbumKey = e.state.albumKey;
+    nextAlbumKey = resolveAlbumKeyFromSlug(e.state.albumKey) || e.state.albumKey;
   } else {
     const urlParams = new URLSearchParams(window.location.search);
     const targetAlbum = urlParams.get('album');
-    if (targetAlbum) {
-      const cleanTarget = targetAlbum.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const foundKey = Array.from(new Set(Photos.map(p => p.category).filter(Boolean))).find(cat => {
-        const cleanCat = cat.toLowerCase().replace(/[^a-z0-9]/g, '');
-        return cleanCat === cleanTarget || cleanCat.includes(cleanTarget);
-      });
-      nextAlbumKey = foundKey || targetAlbum;
-    } else {
-      nextAlbumKey = null;
-    }
+    nextAlbumKey = targetAlbum ? (resolveAlbumKeyFromSlug(targetAlbum) || targetAlbum) : null;
   }
 
   // Closing a photo/modal pops back to the same album — keep Load More state and scroll position
   if (nextAlbumKey === activeAlbumKey) return;
 
+  pendingAlbumSlug = null;
   activeAlbumKey = nextAlbumKey;
   currentPage = 1;
   renderGallery();
@@ -734,6 +805,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const backBtn = document.getElementById('btn-back-to-albums');
   if (backBtn) {
     backBtn.addEventListener('click', () => {
+      pendingAlbumSlug = null;
       if (activeAlbumKey && activeAlbumKey.includes('::')) {
         activeAlbumKey = activeAlbumKey.split('::')[0];
         const slug = createSlug(activeAlbumKey);
@@ -761,8 +833,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const urlParams = new URLSearchParams(window.location.search);
   const albumParam = urlParams.get('album');
   if (albumParam) {
-    activeAlbumKey = albumParam;
-    history.replaceState({ albumKey: activeAlbumKey }, "", window.location.search);
+    history.replaceState({ albumKey: albumParam }, "", window.location.search);
   } else {
     history.replaceState({ albumKey: null }, "", window.location.pathname);
   }
