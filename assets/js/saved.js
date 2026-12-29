@@ -536,14 +536,24 @@ function updateLightboxContent() {
     modalImage.style.transition = 'opacity 0.2s';
   }
   if (modalDownload) {
-    let dlUrl = photo.imageUrl;
+    let dlUrl = (photo.downloadUrl && photo.downloadUrl !== '#') ? photo.downloadUrl : photo.imageUrl;
+    const originalDriveUrl = window.getOriginalDriveDownloadUrl
+      ? window.getOriginalDriveDownloadUrl(dlUrl)
+      : null;
     if (dlUrl && dlUrl.includes('lh3.googleusercontent.com') && !dlUrl.includes('=s0')) {
       dlUrl = dlUrl.split('=')[0] + '=s0';
     }
-    modalDownload.href = '#';
+    modalDownload.href = originalDriveUrl || dlUrl || '#';
+    if (originalDriveUrl) {
+      modalDownload.setAttribute('rel', 'noopener');
+    }
     modalDownload.onclick = (e) => {
-      e.preventDefault();
       e.stopPropagation();
+      if (window.isIOSDevice && window.isIOSDevice() && originalDriveUrl) {
+        if (window.Toast) Toast.show('Starting original-quality download...', 'success');
+        return;
+      }
+      e.preventDefault();
       window.forceDownload(dlUrl, `${photo.title || 'photo'}.jpg`);
     };
   }

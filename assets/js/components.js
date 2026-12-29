@@ -1276,8 +1276,40 @@ window.TouchZoomHandler = TouchZoomHandler;
 // ========================
 // GLOBAL FORCE DOWNLOAD HELPER
 // ========================
+window.isIOSDevice = function() {
+  if (typeof navigator === 'undefined') return false;
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+};
+
+window.getOriginalDriveDownloadUrl = function(url) {
+  if (!url) return null;
+  let fileId = '';
+  const lh3Match = url.match(/lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]+)/);
+  const fileMatch = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+  const idMatch = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (lh3Match && lh3Match[1]) {
+    fileId = lh3Match[1];
+  } else if (fileMatch && fileMatch[1]) {
+    fileId = fileMatch[1];
+  } else if (idMatch && idMatch[1] && (url.includes('drive.google.com') || url.includes('docs.google.com') || url.includes('drive.usercontent.google.com'))) {
+    fileId = idMatch[1];
+  }
+  return fileId ? `https://drive.google.com/uc?export=download&id=${fileId}` : null;
+};
+
 window.forceDownload = async function(url, filename = 'download') {
   if (!url || url === '#' || url.endsWith('#')) return;
+  const originalDriveUrl = window.getOriginalDriveDownloadUrl(url);
+
+  // On iPhone/iPad (WebKit), direct Drive attachment download preserves original quality
+  // and avoids Blob/CORS limits, premature revoke bugs, and popup blockers.
+  if (window.isIOSDevice() && originalDriveUrl) {
+    window.location.href = originalDriveUrl;
+    if (window.Toast) Toast.show('Starting original-quality download...', 'success');
+    return;
+  }
+
   try {
     let dlUrl = url;
     if (dlUrl.includes('lh3.googleusercontent.com') && !dlUrl.includes('=s0')) {
@@ -1292,12 +1324,20 @@ window.forceDownload = async function(url, filename = 'download') {
     a.download = filename || 'download';
     document.body.appendChild(a);
     a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(blobUrl);
+    // Delay cleanup so Safari/WebKit finishes reading the Blob before revocation
+    setTimeout(() => {
+      if (a.parentNode) a.parentNode.removeChild(a);
+      URL.revokeObjectURL(blobUrl);
+    }, 60000);
     if (window.Toast) Toast.show('Download completed!', 'success');
   } catch (err) {
-    console.error("forceDownload fetch failed, opening fallback in new window:", err);
-    window.open(url, '_blank');
+    console.error("forceDownload fetch failed, falling back to direct download:", err);
+    const fallbackUrl = originalDriveUrl || url;
+    if (window.isIOSDevice()) {
+      window.location.href = fallbackUrl;
+    } else {
+      window.open(fallbackUrl, '_blank');
+    }
   }
 };
 

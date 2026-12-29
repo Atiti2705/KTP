@@ -575,8 +575,12 @@ window.openAlbum = function(albumKey) {
 };
 
 window.addEventListener('popstate', (e) => {
+  // Ignore history entries pushed by modals (e.g. photo lightbox)
+  if (e.state && e.state.modalId) return;
+
+  let nextAlbumKey;
   if (e.state && e.state.albumKey !== undefined) {
-    activeAlbumKey = e.state.albumKey;
+    nextAlbumKey = e.state.albumKey;
   } else {
     const urlParams = new URLSearchParams(window.location.search);
     const targetAlbum = urlParams.get('album');
@@ -586,11 +590,16 @@ window.addEventListener('popstate', (e) => {
         const cleanCat = cat.toLowerCase().replace(/[^a-z0-9]/g, '');
         return cleanCat === cleanTarget || cleanCat.includes(cleanTarget);
       });
-      activeAlbumKey = foundKey || targetAlbum;
+      nextAlbumKey = foundKey || targetAlbum;
     } else {
-      activeAlbumKey = null;
+      nextAlbumKey = null;
     }
   }
+
+  // Closing a photo/modal pops back to the same album — keep Load More state and scroll position
+  if (nextAlbumKey === activeAlbumKey) return;
+
+  activeAlbumKey = nextAlbumKey;
   currentPage = 1;
   renderGallery();
 });
@@ -801,15 +810,26 @@ function updateLightboxContent() {
     });
   }
   if (modalDownload) {
-    let dlUrl = photo.imageUrl;
-    if (dlUrl.includes('lh3.googleusercontent.com') && !dlUrl.includes('=s0')) {
+    let dlUrl = (photo.downloadUrl && photo.downloadUrl !== '#') ? photo.downloadUrl : photo.imageUrl;
+    const originalDriveUrl = window.getOriginalDriveDownloadUrl
+      ? window.getOriginalDriveDownloadUrl(dlUrl)
+      : null;
+    if (dlUrl && dlUrl.includes('lh3.googleusercontent.com') && !dlUrl.includes('=s0')) {
       dlUrl = dlUrl.split('=')[0] + '=s0';
     }
     
-    modalDownload.href = '#';
+    // Real href lets iPhone/iPad download the exact original Drive file natively
+    modalDownload.href = originalDriveUrl || dlUrl || '#';
+    if (originalDriveUrl) {
+      modalDownload.setAttribute('rel', 'noopener');
+    }
     modalDownload.onclick = async (e) => {
-      e.preventDefault();
       e.stopPropagation();
+      if (window.isIOSDevice && window.isIOSDevice() && originalDriveUrl) {
+        if (window.Toast) Toast.show('Starting original-quality download...', 'success');
+        return;
+      }
+      e.preventDefault();
       if (modalDownload.dataset.downloading === 'true') return;
       
       modalDownload.dataset.downloading = 'true';
@@ -921,13 +941,16 @@ function setupBulkDownload() {
           a.download = file.name || `photo_${i}.jpg`;
           document.body.appendChild(a);
           a.click();
-          document.body.removeChild(a);
-          URL.revokeObjectURL(blobUrl);
+          setTimeout(() => {
+            if (a.parentNode) a.parentNode.removeChild(a);
+            URL.revokeObjectURL(blobUrl);
+          }, 60000);
           // Small delay between downloads to prevent browser blocking
           if (i < files.length - 1) await new Promise(r => setTimeout(r, 500));
         } catch (err) {
           console.error("Failed to download file:", dlUrl, err);
-          window.open(dlUrl, '_blank');
+          const fallbackUrl = (window.getOriginalDriveDownloadUrl && window.getOriginalDriveDownloadUrl(dlUrl)) || dlUrl;
+          window.open(fallbackUrl, '_blank');
         }
       }
       
