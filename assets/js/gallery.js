@@ -11,11 +11,65 @@ let currentYear = 'All';
 let searchQuery = '';
 let currentSort = 'newest';
 let currentPage = 1;
-const itemsPerPage = 100;
+const itemsPerPage = 40;
 let currentLightboxPhotos = [];
 let currentLightboxIndex = 0;
 let dataLoaded = false;
 let loadError = null;
+
+// Lightweight IndexedDB cache for the photos metadata list (avoids localStorage's ~5 MB limit)
+const PhotoCacheDB = {
+  dbName: 'ktp_gallery_cache',
+  storeName: 'cache',
+  key: 'photos',
+
+  _open() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB unavailable'));
+      const req = indexedDB.open(this.dbName, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(this.storeName)) {
+          db.createObjectStore(this.storeName);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+    });
+  },
+
+  async get() {
+    try {
+      const db = await this._open();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(this.storeName, 'readonly');
+        const req = tx.objectStore(this.storeName).get(this.key);
+        req.onsuccess = () => { db.close(); resolve(req.result || null); };
+        req.onerror = () => { db.close(); reject(req.error); };
+      });
+    } catch (e) {
+      return null;
+    }
+  },
+
+  async set(data) {
+    try {
+      const db = await this._open();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(this.storeName, 'readwrite');
+        tx.objectStore(this.storeName).put(data, this.key);
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => { db.close(); reject(tx.error); };
+      });
+      // Free up localStorage space once stored in IndexedDB
+      try { localStorage.removeItem('db_photos'); } catch (e) {}
+      return true;
+    } catch (e) {
+      try { localStorage.setItem('db_photos', JSON.stringify(data)); } catch (err) {}
+      return false;
+    }
+  }
+};
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return '';
@@ -49,9 +103,7 @@ async function loadPhotosFromFirestore() {
         }));
       }
       if (!loadError && realData.length > 0) {
-        try {
-          localStorage.setItem('db_photos', JSON.stringify(realData));
-        } catch (e) {}
+        PhotoCacheDB.set(realData);
       }
     }
   } catch (error) {
@@ -91,30 +143,35 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // 1. Instant render from local cache if available (skip legacy fake SVG placeholders)
+  // 1. Instant render from IndexedDB cache (falling back to legacy localStorage if present)
   try {
-    const cached = localStorage.getItem('db_photos');
-    if (cached) {
-      const cachedData = JSON.parse(cached);
-      if (Array.isArray(cachedData)) {
-        const realCached = cachedData.filter(p => !isMockPlaceholderPhoto(p));
-        if (realCached.length !== cachedData.length) {
-          try {
-            localStorage.setItem('db_photos', JSON.stringify(realCached));
-          } catch (e) {}
+    let cachedData = await PhotoCacheDB.get();
+    let migratedFromLocalStorage = false;
+    if (!Array.isArray(cachedData) || cachedData.length === 0) {
+      const legacy = localStorage.getItem('db_photos');
+      if (legacy) {
+        cachedData = JSON.parse(legacy);
+        migratedFromLocalStorage = true;
+      }
+    }
+    if (Array.isArray(cachedData)) {
+      const realCached = cachedData.filter(p => !isMockPlaceholderPhoto(p));
+      if (realCached.length > 0) {
+        if (migratedFromLocalStorage || realCached.length !== cachedData.length) {
+          PhotoCacheDB.set(realCached);
         }
-        if (realCached.length > 0) {
-          Photos.length = 0;
-          Photos.push(...realCached.map(p => {
-            if (p.imageUrl) p.imageUrl = convertDriveUrl(p.imageUrl, 'image', 'w400');
-            if (p.downloadUrl) p.downloadUrl = convertDriveUrl(p.downloadUrl);
-            return p;
-          }));
-          dataLoaded = true;
-          renderYearFilter();
-          renderCategoryChips();
-          renderGallery();
-        }
+        Photos.length = 0;
+        Photos.push(...realCached.map(p => {
+          if (p.imageUrl) p.imageUrl = convertDriveUrl(p.imageUrl, 'image', 'w400');
+          if (p.downloadUrl) p.downloadUrl = convertDriveUrl(p.downloadUrl);
+          return p;
+        }));
+        dataLoaded = true;
+        renderYearFilter();
+        renderCategoryChips();
+        renderGallery();
+      } else if (realCached.length !== cachedData.length) {
+        try { localStorage.removeItem('db_photos'); } catch (e) {}
       }
     }
   } catch (e) {}
@@ -729,6 +786,8 @@ function setupLightbox() {
     <div class="modal-backdrop lightbox-modal" id="photo-modal" style="background: rgba(0,0,0,0.95); user-select: none; padding: 0;">
       <div style="position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; padding: 0;">
         <button id="close-photo-modal" aria-label="Back" style="position: absolute; top: 16px; left: 16px; background: rgba(255,255,255,0.15); border: none; color: #fff; width: 36px; height: 36px; border-radius: 50%; cursor: pointer; z-index: 10; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px); transition: background 0.2s;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg></button>
+
+        <div id="modal-counter" style="position: absolute; top: 20px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.45); color: rgba(255,255,255,0.92); font-size: 13px; font-weight: 500; padding: 4px 12px; border-radius: 999px; backdrop-filter: blur(4px); z-index: 10; pointer-events: none; letter-spacing: 0.02em;"></div>
         
         <div style="position: absolute; top: 16px; right: 16px; display: flex; gap: 12px; z-index: 10;">
           <button id="modal-save" aria-label="Save" title="Save Photo" style="background: rgba(255,255,255,0.15); border: none; color: #fff; width: 36px; height: 36px; border-radius: 50%; cursor: pointer; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px); transition: background 0.2s;">
@@ -832,6 +891,26 @@ function updateLightboxContent() {
 
   const modalImage = document.getElementById('modal-image');
   const modalDownload = document.getElementById('modal-download');
+  const modalCounter = document.getElementById('modal-counter');
+
+  if (modalCounter) {
+    modalCounter.textContent = `${currentLightboxIndex + 1} / ${currentLightboxPhotos.length}`;
+  }
+
+  // Preload adjacent high-res photos so swiping/arrow navigation feels instant
+  if (currentLightboxPhotos.length > 1) {
+    const preloadOffsets = [1, -1];
+    preloadOffsets.forEach(offset => {
+      const idx = (currentLightboxIndex + offset + currentLightboxPhotos.length) % currentLightboxPhotos.length;
+      const neighbor = currentLightboxPhotos[idx];
+      if (!neighbor || !neighbor.imageUrl) return;
+      const preloadUrl = neighbor.imageUrl.includes('lh3.googleusercontent.com')
+        ? neighbor.imageUrl.split('=')[0] + '=w1200'
+        : neighbor.imageUrl;
+      const preloader = new Image();
+      preloader.src = preloadUrl;
+    });
+  }
 
   if (modalImage) {
     let lowResUrl = photo.imageUrl;
