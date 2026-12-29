@@ -15,48 +15,47 @@ const itemsPerPage = 100;
 let currentLightboxPhotos = [];
 let currentLightboxIndex = 0;
 let dataLoaded = false;
+let loadError = null;
 
-document.addEventListener('DOMContentLoaded', async () => {
-  renderYearFilter();
-  renderCategoryChips();
-  setupSearchAndSort();
-  setupLightbox();
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
-  // 1. Instant render from local cache if available
+function isMockPlaceholderPhoto(photo) {
+  return photo && typeof photo.imageUrl === 'string' && photo.imageUrl.startsWith('data:image/svg+xml');
+}
+
+async function loadPhotosFromFirestore() {
+  loadError = null;
   try {
-    const cached = localStorage.getItem('db_photos');
-    if (cached) {
-      const cachedData = JSON.parse(cached);
-      if (Array.isArray(cachedData) && cachedData.length > 0) {
+    const data = await DbService.get('photos');
+    if (DbService.lastErrors && DbService.lastErrors.photos) {
+      loadError = DbService.lastErrors.photos;
+    }
+    if (data && Array.isArray(data)) {
+      const realData = data.filter(p => !isMockPlaceholderPhoto(p));
+      if (realData.length > 0 || !loadError) {
         Photos.length = 0;
-        Photos.push(...cachedData.map(p => {
+        Photos.push(...realData.map(p => {
           if (p.imageUrl) p.imageUrl = convertDriveUrl(p.imageUrl, 'image', 'w400');
           if (p.downloadUrl) p.downloadUrl = convertDriveUrl(p.downloadUrl);
           return p;
         }));
-        dataLoaded = true;
-        renderYearFilter();
-        renderCategoryChips();
-        renderGallery();
+      }
+      if (!loadError && realData.length > 0) {
+        try {
+          localStorage.setItem('db_photos', JSON.stringify(realData));
+        } catch (e) {}
       }
     }
-  } catch (e) {}
-
-  // 2. Fetch fresh data from Firestore asynchronously
-  try {
-    const data = await DbService.get('photos');
-    if (data && Array.isArray(data)) {
-      Photos.length = 0;
-      Photos.push(...data.map(p => {
-        if (p.imageUrl) p.imageUrl = convertDriveUrl(p.imageUrl, 'image', 'w400');
-        if (p.downloadUrl) p.downloadUrl = convertDriveUrl(p.downloadUrl);
-        return p;
-      }));
-      try {
-        localStorage.setItem('db_photos', JSON.stringify(data));
-      } catch (e) {}
-    }
   } catch (error) {
+    loadError = error.message || 'Unable to load photos.';
     console.error("Error loading photos database:", error);
   } finally {
     dataLoaded = true;
@@ -65,6 +64,63 @@ document.addEventListener('DOMContentLoaded', async () => {
   renderYearFilter();
   renderCategoryChips();
   renderGallery();
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+  renderYearFilter();
+  renderCategoryChips();
+  setupSearchAndSort();
+  setupLightbox();
+
+  // Delegated click handler for album cards (handles apostrophes/special chars safely)
+  const grid = document.getElementById('gallery-grid');
+  if (grid) {
+    grid.addEventListener('click', (e) => {
+      const albumCard = e.target.closest('.album-card[data-album]');
+      if (albumCard) {
+        openAlbum(albumCard.dataset.album);
+        return;
+      }
+      const retryBtn = e.target.closest('#btn-retry-photos');
+      if (retryBtn) {
+        dataLoaded = false;
+        loadError = null;
+        renderGallery();
+        loadPhotosFromFirestore();
+      }
+    });
+  }
+
+  // 1. Instant render from local cache if available (skip legacy fake SVG placeholders)
+  try {
+    const cached = localStorage.getItem('db_photos');
+    if (cached) {
+      const cachedData = JSON.parse(cached);
+      if (Array.isArray(cachedData)) {
+        const realCached = cachedData.filter(p => !isMockPlaceholderPhoto(p));
+        if (realCached.length !== cachedData.length) {
+          try {
+            localStorage.setItem('db_photos', JSON.stringify(realCached));
+          } catch (e) {}
+        }
+        if (realCached.length > 0) {
+          Photos.length = 0;
+          Photos.push(...realCached.map(p => {
+            if (p.imageUrl) p.imageUrl = convertDriveUrl(p.imageUrl, 'image', 'w400');
+            if (p.downloadUrl) p.downloadUrl = convertDriveUrl(p.downloadUrl);
+            return p;
+          }));
+          dataLoaded = true;
+          renderYearFilter();
+          renderCategoryChips();
+          renderGallery();
+        }
+      }
+    }
+  } catch (e) {}
+
+  // 2. Fetch fresh data from Firestore asynchronously
+  await loadPhotosFromFirestore();
 
   // Check URL params for direct photo opening (from homepage pinned items)
   const urlParams = new URLSearchParams(window.location.search);
@@ -313,7 +369,7 @@ function renderGallery() {
             <div style="display: flex; gap: var(--sp-3); align-items: center;">
               <div style="width: 48px; height: 48px; border-radius: var(--radius-md); background: rgba(var(--color-primary-rgb), 0.1); color: var(--color-primary); display: flex; align-items: center; justify-content: center; font-size: 24px;">📁</div>
               <div>
-                <h4 style="margin: 0 0 4px 0; font-size: var(--fs-lg); color: var(--color-text); font-weight: var(--fw-bold);">${photo.title}</h4>
+                <h4 style="margin: 0 0 4px 0; font-size: var(--fs-lg); color: var(--color-text); font-weight: var(--fw-bold);">${escapeHtml(photo.title)}</h4>
                 <p style="margin: 0; font-size: var(--fs-sm); color: var(--color-text-secondary); display: flex; gap: var(--sp-2); align-items: center;">
                   <span>📅 ${formatDate(photo.date)}</span>
                 </p>
@@ -326,18 +382,19 @@ function renderGallery() {
           <div style="position: relative; width: 100%; padding-top: 56.25%; border-radius: var(--radius-lg); overflow: hidden; border: 1px solid var(--color-border-light); background: var(--color-bg);">
             <iframe src="${photo.imageUrl}" frameborder="0" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%;"></iframe>
           </div>
-          ${photo.description ? `<p style="margin: 0; font-size: var(--fs-md); color: var(--color-text-secondary); line-height: 1.5; padding: var(--sp-1) var(--sp-2); border-left: 3px solid var(--color-primary); background: var(--color-surface-hover); border-radius: 0 var(--radius-sm) var(--radius-sm) 0;">${photo.description}</p>` : ''}
+          ${photo.description ? `<p style="margin: 0; font-size: var(--fs-md); color: var(--color-text-secondary); line-height: 1.5; padding: var(--sp-1) var(--sp-2); border-left: 3px solid var(--color-primary); background: var(--color-surface-hover); border-radius: 0 var(--radius-sm) var(--radius-sm) 0;">${escapeHtml(photo.description)}</p>` : ''}
         </div>
       `;
     }
     const imgSrc = photo.imageUrl;
     const imgFallback1 = imgSrc.replace(/=w\d+/, '=w400');
     const imgFallback2 = imgSrc.replace(/=w\d+/, '=w200');
+    const safeTitle = escapeHtml(photo.title || 'photo');
     return `
-      <div class="masonry-item gallery-item selectable-item" data-id="${photo.id}" data-url="${photo.imageUrl}" data-name="${photo.title || 'photo'}.jpg" style="position: relative;">
+      <div class="masonry-item gallery-item selectable-item" data-id="${escapeHtml(photo.id)}" data-url="${escapeHtml(photo.imageUrl)}" data-name="${safeTitle}.jpg" style="position: relative;">
         ${photo.isAlbumCover ? '<div style="position: absolute; top: 8px; right: 8px; background: var(--brand-sky); color: #fff; font-size: 10px; padding: 2px 6px; border-radius: 12px; z-index: 2; font-weight: bold; box-shadow: 0 2px 4px rgba(0,0,0,0.3);">Cover</div>' : ''}
-        <img loading="lazy" src="${imgSrc}" alt="${photo.title}" class="gallery-image"
-          onerror="if(!this.dataset.retry){this.dataset.retry='1';this.src='${imgFallback1}';}else if(this.dataset.retry==='1'){this.dataset.retry='2';this.src='${imgFallback2}';}else if(this.dataset.retry==='2'){this.dataset.retry='3';this.src='assets/images/logo.png';this.style.objectFit='contain';this.style.padding='20%';this.style.opacity='0.3';}">
+        <img loading="lazy" src="${escapeHtml(imgSrc)}" alt="${safeTitle}" class="gallery-image"
+          onerror="if(!this.dataset.retry){this.dataset.retry='1';this.src='${escapeHtml(imgFallback1)}';}else if(this.dataset.retry==='1'){this.dataset.retry='2';this.src='${escapeHtml(imgFallback2)}';}else if(this.dataset.retry==='2'){this.dataset.retry='3';this.src='assets/images/logo.png';this.style.objectFit='contain';this.style.padding='20%';this.style.opacity='0.3';}">
       </div>
     `;
   };
@@ -391,11 +448,23 @@ function renderGallery() {
     }
 
     if (albums.length === 0) {
-      grid.innerHTML = dataLoaded ? `
-        <div class="empty-state" style="grid-column: 1 / -1; width: 100%;">
-          <div class="empty-state-icon">🗂️</div>
-          <h3>No Albums Found</h3>
-        </div>` : `<div style="grid-column: 1 / -1; text-align: center; padding: var(--sp-8); color: var(--color-text-tertiary);"><div class="loading-spinner" style="margin: 0 auto var(--sp-3) auto;"></div>Loading albums...</div>`;
+      if (!dataLoaded) {
+        grid.innerHTML = `<div style="grid-column: 1 / -1; text-align: center; padding: var(--sp-8); color: var(--color-text-tertiary);"><div class="loading-spinner" style="margin: 0 auto var(--sp-3) auto;"></div>Loading albums...</div>`;
+      } else if (loadError) {
+        grid.innerHTML = `
+          <div class="empty-state" style="grid-column: 1 / -1; width: 100%;">
+            <div class="empty-state-icon">📡</div>
+            <h3>Couldn't Load Photos</h3>
+            <p style="color: var(--color-text-secondary); margin: var(--sp-2) 0 var(--sp-4) 0;">Please check your internet connection and try again.</p>
+            <button id="btn-retry-photos" class="btn btn-primary btn-sm" style="border-radius: var(--radius-full);">🔄 Retry</button>
+          </div>`;
+      } else {
+        grid.innerHTML = `
+          <div class="empty-state" style="grid-column: 1 / -1; width: 100%;">
+            <div class="empty-state-icon">🗂️</div>
+            <h3>No Albums Found</h3>
+          </div>`;
+      }
       if (loadMoreBtn) loadMoreBtn.style.display = 'none';
       return;
     }
@@ -408,12 +477,12 @@ function renderGallery() {
         else imgSrc = 'assets/images/logo.png';
       }
       return `
-        <div class="masonry-item album-card" onclick="openAlbum('${album.key}')">
+        <div class="masonry-item album-card" data-album="${escapeHtml(album.key)}">
           <div class="album-card-container">
-            <img loading="lazy" src="${imgSrc}" alt="${album.title}">
+            <img loading="lazy" src="${escapeHtml(imgSrc)}" alt="${escapeHtml(album.title)}">
             <div class="album-card-overlay"></div>
             <div class="album-card-content">
-              <h3>${album.title}</h3>
+              <h3>${escapeHtml(album.title)}</h3>
               <p>🗂️ ${album.photos.length} Photo${album.photos.length !== 1 ? 's' : ''}</p>
             </div>
           </div>
@@ -514,12 +583,12 @@ function renderGallery() {
           else imgSrc = 'assets/images/logo.png';
         }
         return `
-          <div class="masonry-item album-card" onclick="openAlbum('${item.key}')">
+          <div class="masonry-item album-card" data-album="${escapeHtml(item.key)}">
             <div class="album-card-container">
-              <img loading="lazy" src="${imgSrc}" alt="${item.title}">
+              <img loading="lazy" src="${escapeHtml(imgSrc)}" alt="${escapeHtml(item.title)}">
               <div class="album-card-overlay"></div>
               <div class="album-card-content">
-                <h3>${item.title}</h3>
+                <h3>${escapeHtml(item.title)}</h3>
                 <p>🗂️ ${item.photos.length} Photo${item.photos.length !== 1 ? 's' : ''}</p>
               </div>
             </div>
@@ -725,12 +794,11 @@ function setupLightbox() {
     });
   }
 
-  // Keyboard Navigation
+  // Keyboard Navigation (ModalSystem toggles the .active class, Escape is handled globally by ModalSystem)
   document.addEventListener('keydown', (e) => {
-    if (modal && modal.style.display !== 'none' && modal.style.display !== '') {
+    if (modal && modal.classList.contains('active')) {
       if (e.key === 'ArrowLeft') navigateLightbox(-1);
       if (e.key === 'ArrowRight') navigateLightbox(1);
-      if (e.key === 'Escape') ModalSystem.close('photo-modal');
     }
   });
 

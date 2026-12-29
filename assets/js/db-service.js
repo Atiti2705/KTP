@@ -21,18 +21,22 @@ const DbService = {
     });
   },
 
+  lastErrors: {},
+
   /**
    * Fetch all records in a collection
    */
   async get(collection) {
     if (FirebaseConfig.isConfigured && FirebaseConfig.db) {
       try {
-        // Query Firestore with a 10-second timeout fallback for mobile networks
+        // Allow enough time for large collections (e.g. 2,350+ photos) on slower mobile networks
+        const timeoutMs = collection === 'photos' ? 30000 : 12000;
         const snapshot = await this._withTimeout(
           FirebaseConfig.db.collection(collection).get(),
-          6000,
+          timeoutMs,
           `Firestore read timeout for ${collection}`
         );
+        delete this.lastErrors[collection];
         const items = [];
         snapshot.forEach(doc => {
           items.push({ id: doc.id, ...doc.data() });
@@ -61,6 +65,7 @@ const DbService = {
         
         return items;
       } catch (error) {
+        this.lastErrors[collection] = error.message || 'Unable to load data';
         console.warn(`Firebase error reading ${collection} (falling back to local):`, error.message);
         // Fall back to local storage if Firestore fails or times out
         return this.getLocal(collection);

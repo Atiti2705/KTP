@@ -259,20 +259,8 @@ const photoDescriptions = [
   'Serving the Lord with gladness and joy.'
 ];
 
-for (let i = 0; i < 36; i++) {
-  const height = getRandomHeight(i);
-  Photos.push({
-    id: `photo-${i + 1}`,
-    title: photoTitles[i % photoTitles.length],
-    description: photoDescriptions[i % photoDescriptions.length],
-    category: PhotoCategories[1 + (i % (PhotoCategories.length - 1))],
-    date: `2026-${String(1 + (i % 6)).padStart(2, '0')}-${String(1 + (i % 28)).padStart(2, '0')}`,
-    imageUrl: generatePhotoPlaceholder(i, 800, height),
-    height: height,
-    featured: i < 6,
-    downloadUrl: '#'
-  });
-}
+// Mock placeholder Photos removed so real Firestore failures show a retry UI instead of fake albums.
+// Also strip any previously cached SVG placeholder entries from localStorage below.
 
 // ========================
 // DOCUMENTS (Mipui Aw)
@@ -797,9 +785,21 @@ function formatDateLong(dateStr) {
 (function syncData() {
   if (typeof localStorage === 'undefined') return;
 
-  // 1. Initialize databases if empty
+  // 1. Initialize databases if empty (never seed fake SVG placeholders for photos)
   if (!localStorage.getItem('db_photos')) {
-    localStorage.setItem('db_photos', JSON.stringify(Photos));
+    localStorage.setItem('db_photos', JSON.stringify([]));
+  } else {
+    try {
+      const existingPhotos = JSON.parse(localStorage.getItem('db_photos'));
+      if (Array.isArray(existingPhotos)) {
+        const realPhotos = existingPhotos.filter(p => !(p && typeof p.imageUrl === 'string' && p.imageUrl.startsWith('data:image/svg+xml')));
+        if (realPhotos.length !== existingPhotos.length) {
+          localStorage.setItem('db_photos', JSON.stringify(realPhotos));
+        }
+      }
+    } catch (e) {
+      localStorage.setItem('db_photos', JSON.stringify([]));
+    }
   }
   if (!localStorage.getItem('db_documents')) {
     localStorage.setItem('db_documents', JSON.stringify(Documents));

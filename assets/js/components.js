@@ -725,6 +725,9 @@ function setupNavDropdowns() {
 // MODAL SYSTEM
 // ========================
 const ModalSystem = {
+  _boundModals: new WeakSet(),
+  _escHandlerBound: false,
+
   open(id) {
     const modal = document.getElementById(id);
     if (!modal) return;
@@ -732,28 +735,39 @@ const ModalSystem = {
     document.body.classList.add('modal-open');
     
     // Push history state to intercept mobile swipe-back
-    history.pushState({ modalId: id }, '', `#${id}`);
+    if (!history.state || history.state.modalId !== id) {
+      history.pushState({ modalId: id }, '', `#${id}`);
+    }
     
-    // Close on backdrop click
-    modal.addEventListener('click', (e) => {
-      if (e.target === modal) this.close(id);
-    });
+    // Attach backdrop click listener once per modal element
+    if (!this._boundModals.has(modal)) {
+      this._boundModals.add(modal);
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) this.close(modal.id);
+      });
+    }
 
-    // Close on Escape key
-    const escHandler = (e) => {
-      if (e.key === 'Escape') {
-        this.close(id);
-        document.removeEventListener('keydown', escHandler);
-      }
-    };
-    document.addEventListener('keydown', escHandler);
+    // Attach a single global Escape key listener
+    if (!this._escHandlerBound) {
+      this._escHandlerBound = true;
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const activeModals = document.querySelectorAll('.modal-backdrop.active, .modal.active');
+        if (activeModals.length > 0) {
+          const topModal = activeModals[activeModals.length - 1];
+          this.close(topModal.id);
+        }
+      });
+    }
   },
 
   close(id, fromHistory = false) {
     const modal = document.getElementById(id);
     if (!modal) return;
     modal.classList.remove('active');
-    document.body.classList.remove('modal-open');
+    if (document.querySelectorAll('.modal-backdrop.active, .modal.active').length === 0) {
+      document.body.classList.remove('modal-open');
+    }
     
     // If not triggered by a popstate event, pop the history stack
     if (!fromHistory && history.state && history.state.modalId === id) {
