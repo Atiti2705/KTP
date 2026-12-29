@@ -107,14 +107,10 @@ const AuthService = {
         const userCredential = await FirebaseConfig.auth.signInWithEmailAndPassword(email, password);
         const user = userCredential.user;
         
-        // Fetch role from Firestore
+        // Always derive admin role from the trusted email allowlist
         const userDoc = await FirebaseConfig.db.collection('users').doc(user.uid).get();
-        let role = 'member';
-        if (userDoc.exists) {
-          role = userDoc.data().role || 'member';
-        } else {
-          // If no doc exists (fallback check)
-          role = this.determineRole(email);
+        const role = this.determineRole(email);
+        if (!userDoc.exists) {
           await FirebaseConfig.db.collection('users').doc(user.uid).set({
             uid: user.uid,
             email: email,
@@ -170,13 +166,10 @@ const AuthService = {
         const user = result.user;
         const email = user.email;
 
-        // Check/create user document in Firestore to fetch role
+        // Check/create user document in Firestore; always derive admin role from trusted email allowlist
         const userDoc = await FirebaseConfig.db.collection('users').doc(user.uid).get();
-        let role = 'member';
-        if (userDoc.exists) {
-          role = userDoc.data().role || 'member';
-        } else {
-          role = this.determineRole(email);
+        const role = this.determineRole(email);
+        if (!userDoc.exists) {
           await FirebaseConfig.db.collection('users').doc(user.uid).set({
             uid: user.uid,
             email: email,
@@ -276,13 +269,12 @@ const AuthService = {
     if (FirebaseConfig.isConfigured && FirebaseConfig.auth) {
       FirebaseConfig.auth.onAuthStateChanged(async (user) => {
         if (user) {
-          // Sync role and displayName
+          // Sync displayName and savedItems; always derive admin role from trusted email allowlist
           const userDoc = await FirebaseConfig.db.collection('users').doc(user.uid).get();
-          let role = this.determineRole(user.email);
+          const role = this.determineRole(user.email);
           let savedItems = [];
           if (userDoc.exists) {
             const data = userDoc.data();
-            role = data.role || 'member';
             savedItems = data.savedItems || [];
           }
           
@@ -333,17 +325,12 @@ const AuthService = {
     }
   },
 
-  // Helper: determine role from email domain or specific address
+  // Helper: determine role from email (must match firestore.rules admin allowlist)
   determineRole(email) {
-    email = email.toLowerCase().trim();
-    // Allow ending with ktpsaikhamakawn.org or specific admins
-    if (email.endsWith('@ktpsaikhamakawn.org') || 
-        email === 'admin@ktpsaikhamakawn.org' || 
-        email === 'ktpskk1975@gmail.com' || 
-        email === 'papuiarenthlei365@gmail.com') {
-      return 'admin';
-    }
-    return 'member'; // general user
+    if (!email) return 'member';
+    const normalized = email.toLowerCase().trim();
+    const adminEmails = ['ktpskk@gmail.com'];
+    return adminEmails.includes(normalized) ? 'admin' : 'member';
   }
 };
 

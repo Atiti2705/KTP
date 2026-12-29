@@ -497,7 +497,10 @@ function setupLoginPage() {
   if (loginForm) {
     loginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const pass = document.getElementById('password').value;
+      const emailInput = document.getElementById('email');
+      const passInput = document.getElementById('password');
+      const email = emailInput ? emailInput.value.trim() : '';
+      const pass = passInput ? passInput.value : '';
 
       const submitBtn = loginForm.querySelector('button[type="submit"]');
       const originalText = submitBtn.innerHTML;
@@ -505,42 +508,10 @@ function setupLoginPage() {
       submitBtn.innerHTML = '⌛ Logging in...';
 
       try {
-        if (pass !== 'saikhamakawn2026') {
-          throw new Error("Invalid admin password.");
+        if (!FirebaseConfig.isConfigured || !FirebaseConfig.auth) {
+          throw new Error('Authentication service is unavailable. Please try again later.');
         }
-
-        // Bridge to Firebase Auth: Automatically login to generic admin account so Firestore Rules work
-        const adminEmail = 'admin_v3@ktpsaikhamakawn.org';
-        const firebasePassword = 'admin123'; // The actual password configured in Firebase Auth
-        let success = false;
-        try {
-          // Attempt Login
-          await AdminAuth.login(adminEmail, firebasePassword);
-          success = true;
-        } catch (authErr) {
-          // Firebase returns 'auth/invalid-credential' instead of 'user-not-found' for new security policies
-          if (authErr.code === 'auth/invalid-credential' || authErr.code === 'auth/user-not-found' || authErr.code === 'auth/too-many-requests' || authErr.message.includes('password') || authErr.message.includes('record')) {
-            try {
-              const user = await AuthService.register(adminEmail, firebasePassword, 'Admin KṬP');
-              // Setup local storage directly since register bypasses AdminAuth.login checks
-              localStorage.setItem('ktp_admin_logged_in', 'true');
-              localStorage.setItem('ktp_admin_user', JSON.stringify({ name: 'Admin KṬP', role: 'Administrator' }));
-              success = true;
-            } catch (regErr) {
-              console.error("Auto-registration failed:", regErr);
-              // Fallback to local-only admin if Firebase completely refuses
-              localStorage.setItem('ktp_admin_logged_in', 'true');
-              localStorage.setItem('ktp_admin_user', JSON.stringify({ name: 'Admin KṬP (Local Mode)', role: 'Administrator' }));
-              success = true;
-            }
-          } else {
-            // Fallback for network errors or other issues
-            localStorage.setItem('ktp_admin_logged_in', 'true');
-            localStorage.setItem('ktp_admin_user', JSON.stringify({ name: 'Admin KṬP (Offline)', role: 'Administrator' }));
-            success = true;
-          }
-        }
-
+        const success = await AdminAuth.login(email, pass);
         if (success) {
           window.location.href = '/admin/dashboard.html';
         }
